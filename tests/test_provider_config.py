@@ -3,6 +3,28 @@ import json
 from utils.config import AppConfig, ProviderConfig
 
 
+def test_builtin_anyrouter_uses_new_check_in_and_bearer_auth(monkeypatch):
+	monkeypatch.delenv('PROVIDERS', raising=False)
+
+	config = AppConfig.load_from_env()
+	provider = config.providers['anyrouter']
+
+	assert provider.sign_in_path == '/api/user/checkin'
+	assert provider.auth_mode == 'bearer_refresh'
+	assert provider.auth_refresh_path == '/api/user/auth/refresh'
+	assert provider.needs_bearer_token() is True
+
+
+def test_custom_provider_auth_defaults_to_session(monkeypatch):
+	monkeypatch.setenv('PROVIDERS', json.dumps({'custom': {'domain': 'https://custom.example.com'}}))
+
+	config = AppConfig.load_from_env()
+	provider = config.providers['custom']
+
+	assert provider.auth_mode == 'session'
+	assert provider.needs_bearer_token() is False
+
+
 def test_builtin_provider_profile_persistence_defaults(monkeypatch):
 	monkeypatch.delenv('PROVIDERS', raising=False)
 

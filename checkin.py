@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -313,6 +314,56 @@ def extract_response_message(result) -> str:
 	return ''
 
 
+def refresh_access_token(client, account_name: str, provider_config) -> str | None:
+	"""用会话 Cookie 换取短期 Bearer access token（新版本 NewAPI 鉴权）"""
+	refresh_url = f'{provider_config.domain}{provider_config.auth_refresh_path}'
+	refresh_headers = {
+		'Accept': 'application/json, text/plain, */*',
+		'Cache-Control': 'no-cache, no-store',
+		'Referer': provider_config.domain,
+		'Origin': provider_config.domain,
+	}
+
+	print(f'[AUTH] {account_name}: Refreshing access token')
+
+	for attempt in range(3):
+		try:
+			response = client.post(refresh_url, headers=refresh_headers, timeout=30)
+		except Exception as e:
+			print(f'[FAILED] {account_name}: Token refresh failed - {str(e)[:50]}...')
+			return None
+
+		# 409 为并发刷新竞争（AUTH_REFRESH_RACE），短暂等待后重试
+		if response.status_code == 409 and attempt < 2:
+			time.sleep(0.3 * (attempt + 1))
+			continue
+
+		if response.status_code != 200:
+			print(f'[FAILED] {account_name}: Token refresh failed - HTTP {response.status_code}')
+			return None
+
+		try:
+			result = response.json()
+		except json.JSONDecodeError:
+			print(f'[FAILED] {account_name}: Token refresh failed - Invalid response format')
+			return None
+
+		data = result.get('data') if isinstance(result, dict) else None
+		token = data.get('access_token') if isinstance(data, dict) else None
+		if not isinstance(token, str) or not token:
+			message = extract_response_message(result) or 'access_token missing'
+			print(f'[FAILED] {account_name}: Token refresh failed - {message}')
+			return None
+
+		expires_at = data.get('access_expires_at')
+		if isinstance(expires_at, (int, float)) and expires_at > 0:
+			remaining = max(0, int(expires_at - time.time()))
+			debug_print(f'[INFO] {account_name}: Access token valid for {remaining}s')
+		return token
+
+	return None
+
+
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
 	"""执行签到请求"""
 	month = datetime.now().strftime('%Y-%m')
@@ -506,9 +557,15 @@ def run_check_in_requests(
 				'Sec-Fetch-Site': 'same-origin',
 			}
 
-			api_user = api_user_override or account.api_user
-			if api_user:
-				headers[provider_config.api_user_key] = api_user
+			if provider_config.needs_bearer_token():
+				access_token = refresh_access_token(client, account_name, provider_config)
+				if not access_token:
+					return False, None, None
+				headers['Authorization'] = f'Bearer {access_token}'
+			else:
+				api_user = api_user_override or account.api_user
+				if api_user:
+					headers[provider_config.api_user_key] = api_user
 
 			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
 			user_info_before = get_user_info(client, headers, user_info_url)

@@ -19,6 +19,8 @@ class ProviderConfig:
 	sign_in_path: str | None = '/api/user/sign_in'
 	user_info_path: str = '/api/user/self'
 	api_user_key: str = 'new-api-user'
+	auth_mode: Literal['session', 'bearer_refresh'] = 'session'
+	auth_refresh_path: str | None = '/api/user/auth/refresh'
 	bypass_method: Literal['waf_cookies'] | None = None
 	waf_cookie_names: List[str] | None = None
 	use_proxy: bool = False
@@ -57,6 +59,11 @@ class ProviderConfig:
 			sign_in_path=data.get('sign_in_path', defaults.sign_in_path if defaults else '/api/user/sign_in'),
 			user_info_path=data.get('user_info_path', defaults.user_info_path if defaults else '/api/user/self'),
 			api_user_key=data.get('api_user_key', defaults.api_user_key if defaults else 'new-api-user'),
+			auth_mode=data.get('auth_mode', defaults.auth_mode if defaults else 'session'),
+			auth_refresh_path=data.get(
+				'auth_refresh_path',
+				defaults.auth_refresh_path if defaults else '/api/user/auth/refresh',
+			),
 			bypass_method=data.get('bypass_method', defaults.bypass_method if defaults else None),
 			waf_cookie_names=data.get('waf_cookie_names', defaults.waf_cookie_names if defaults else None),
 			use_proxy=data.get('use_proxy', default_use_proxy),
@@ -70,6 +77,10 @@ class ProviderConfig:
 	def needs_manual_check_in(self) -> bool:
 		"""判断是否需要手动调用签到接口"""
 		return self.sign_in_path is not None
+
+	def needs_bearer_token(self) -> bool:
+		"""判断是否需要先用会话 Cookie 换取 Bearer access token"""
+		return self.auth_mode == 'bearer_refresh' and bool(self.auth_refresh_path)
 
 
 @dataclass
@@ -89,6 +100,8 @@ class AppConfig:
 				sign_in_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
+				auth_mode='bearer_refresh',
+				auth_refresh_path='/api/user/auth/refresh',
 				bypass_method='waf_cookies',
 				waf_cookie_names=['acw_tc', 'cdn_sec_tc', 'acw_sc__v2'],
 				use_proxy=False,

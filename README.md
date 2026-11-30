@@ -235,6 +235,9 @@
 - `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
+- `auth_mode` (可选)：鉴权模式，默认为 `"session"`（直接使用 cookies）
+  - `"bearer_refresh"`：先用会话 Cookie 调用 `auth_refresh_path` 换取 access token，再以 `Authorization: Bearer` 调用业务接口（新版 NewAPI / AnyRouter）
+- `auth_refresh_path` (可选)：换取 access token 的接口路径，默认为 `/api/user/auth/refresh`（仅在 `auth_mode` 为 `"bearer_refresh"` 时使用）
 - `bypass_method` (可选)：WAF 绕过方法
   - `"waf_cookies"`：使用 CloakBrowser 打开浏览器获取 WAF cookies 后再执行签到
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
@@ -260,6 +263,7 @@
 - `anyrouter`：
   - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
   - `sign_in_path: "/api/user/checkin"`（签到 POST 该路径，状态查询 GET 该路径并附带 `?month=YYYY-MM`）
+  - `auth_mode: "bearer_refresh"`（先用会话 Cookie 调 `/api/user/auth/refresh` 换取 access token，再以 Bearer 调用接口）
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）
