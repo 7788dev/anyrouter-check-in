@@ -259,7 +259,7 @@
 
 - `anyrouter`：
   - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `sign_in_path: "/api/user/checkin"`（签到 POST 该路径，状态查询 GET 该路径并附带 `?month=YYYY-MM`）
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（查询用户信息时自动签到）

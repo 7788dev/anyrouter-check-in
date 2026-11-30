@@ -277,8 +277,50 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 	return {**waf_cookies, **user_cookies}
 
 
+CHECKIN_QUOTA_UNIT = 500000
+
+
+def get_check_in_stats(client, account_name: str, provider_config, headers: dict, month: str) -> dict | None:
+	"""查询当月签到状态（GET {sign_in_path}?month=YYYY-MM），不支持时返回 None"""
+	separator = '&' if '?' in provider_config.sign_in_path else '?'
+	status_url = f'{provider_config.domain}{provider_config.sign_in_path}{separator}month={month}'
+	try:
+		response = client.get(status_url, headers=headers, timeout=30)
+		if response.status_code != 200:
+			debug_print(f'[INFO] {account_name}: Check-in status query returned HTTP {response.status_code}')
+			return None
+		result = response.json()
+	except Exception as e:
+		debug_print(f'[INFO] {account_name}: Check-in status query failed - {str(e)[:50]}...')
+		return None
+
+	if not isinstance(result, dict) or not result.get('success'):
+		return None
+
+	data = result.get('data')
+	stats = data.get('stats') if isinstance(data, dict) else None
+	return stats if isinstance(stats, dict) else None
+
+
+def extract_response_message(result) -> str:
+	"""提取接口返回的消息文本"""
+	if not isinstance(result, dict):
+		return ''
+	for key in ('message', 'msg', 'message_key', 'error'):
+		value = result.get(key)
+		if isinstance(value, str) and value.strip():
+			return value.strip()
+	return ''
+
+
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
 	"""执行签到请求"""
+	month = datetime.now().strftime('%Y-%m')
+	stats = get_check_in_stats(client, account_name, provider_config, headers, month)
+	if stats and stats.get('checked_in_today'):
+		print(f'[SUCCESS] {account_name}: Already checked in today')
+		return True
+
 	print(f'[NETWORK] {account_name}: Executing check-in')
 
 	checkin_headers = headers.copy()
@@ -289,30 +331,50 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 
 	print(f'[RESPONSE] {account_name}: Response status code {response.status_code}')
 
+	try:
+		result = response.json()
+	except json.JSONDecodeError:
+		result = None
+
+	already_checked_keywords = [
+		'已经签到',
+		'已签到',
+		'重复签到',
+		'already checked',
+		'already signed',
+		'checked in today',
+	]
+
+	if response.status_code == 200 and isinstance(result, dict):
+		if result.get('ret') == 1 or result.get('code') == 0 or result.get('success'):
+			data = result.get('data')
+			quota_awarded = data.get('quota_awarded') if isinstance(data, dict) else None
+			if quota_awarded:
+				print(
+					f'[SUCCESS] {account_name}: Check-in successful! Awarded ${quota_awarded / CHECKIN_QUOTA_UNIT:.2f}'
+				)
+			else:
+				print(f'[SUCCESS] {account_name}: Check-in successful!')
+			return True
+
+	error_msg = extract_response_message(result)
+	if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
+		print(f'[SUCCESS] {account_name}: Already checked in today')
+		return True
+
+	if response.status_code == 200 and result is None:
+		normalized_text = response.text.replace(' ', '').lower()
+		if '"success":true' in normalized_text:
+			print(f'[SUCCESS] {account_name}: Check-in successful!')
+			return True
+		print(f'[FAILED] {account_name}: Check-in failed - Invalid response format')
+		return False
+
 	if response.status_code == 200:
-		try:
-			result = response.json()
-			if result.get('ret') == 1 or result.get('code') == 0 or result.get('success'):
-				print(f'[SUCCESS] {account_name}: Check-in successful!')
-				return True
-			else:
-				error_msg = result.get('msg', result.get('message', 'Unknown error'))
-				already_checked_keywords = ['已经签到', '已签到', '重复签到', 'already checked', 'already signed']
-				if any(keyword in error_msg.lower() for keyword in already_checked_keywords):
-					print(f'[SUCCESS] {account_name}: Already checked in today')
-					return True
-				print(f'[FAILED] {account_name}: Check-in failed - {error_msg}')
-				return False
-		except json.JSONDecodeError:
-			if 'success' in response.text.lower():
-				print(f'[SUCCESS] {account_name}: Check-in successful!')
-				return True
-			else:
-				print(f'[FAILED] {account_name}: Check-in failed - Invalid response format')
-				return False
+		print(f'[FAILED] {account_name}: Check-in failed - {error_msg or "Unknown error"}')
 	else:
 		print(f'[FAILED] {account_name}: Check-in failed - HTTP {response.status_code}')
-		return False
+	return False
 
 
 def format_check_in_notification(detail: dict) -> str:
