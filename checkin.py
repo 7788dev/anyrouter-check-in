@@ -42,6 +42,9 @@ from utils.proxy import get_playwright_proxy, get_proxy_server
 load_dotenv()
 
 BALANCE_HASH_FILE = 'balance_hash.txt'
+AUTH_STATE_FILE_ENV = 'CHECKIN_AUTH_STATE_FILE'
+DEFAULT_AUTH_STATE_FILE = '.auth_state.json'
+REFRESH_COOKIE_NAME = 'new_api_refresh'
 
 
 def load_balance_hash():
@@ -314,6 +317,81 @@ def extract_response_message(result) -> str:
 	return ''
 
 
+def get_auth_state_path() -> str:
+	"""获取鉴权状态文件路径"""
+	return os.getenv(AUTH_STATE_FILE_ENV, '').strip() or DEFAULT_AUTH_STATE_FILE
+
+
+def load_auth_state() -> dict:
+	"""加载本地缓存的鉴权状态"""
+	try:
+		with open(get_auth_state_path(), 'r', encoding='utf-8') as f:
+			state = json.load(f)
+	except (OSError, json.JSONDecodeError):
+		return {}
+	return state if isinstance(state, dict) else {}
+
+
+def save_auth_state(state: dict) -> None:
+	"""保存本地鉴权状态"""
+	try:
+		with open(get_auth_state_path(), 'w', encoding='utf-8') as f:
+			json.dump(state, f)
+	except OSError as e:
+		print(f'[WARNING] Failed to save auth state: {e}')
+
+
+def auth_state_key(provider_config, account_name: str) -> str:
+	"""鉴权状态存储键（按 provider + 账号区分）"""
+	return f'{provider_config.name}:{account_name}'
+
+
+def refresh_token_sid(value) -> str:
+	"""提取 refresh token 中的 session id（格式 sid.hash）"""
+	return value.split('.', 1)[0] if isinstance(value, str) else ''
+
+
+def apply_stored_refresh_token(cookies: dict, provider_config, account_name: str) -> dict:
+	"""如果本地缓存了轮换后的 refresh token，则以缓存为准
+
+	仅当缓存与配置属于同一会话（sid 相同）时才覆盖，避免用户重新登录后
+	更新 secret 仍被旧缓存覆盖。
+	"""
+	entry = load_auth_state().get(auth_state_key(provider_config, account_name))
+	stored = entry.get(REFRESH_COOKIE_NAME) if isinstance(entry, dict) else None
+	if not isinstance(stored, str) or not stored:
+		return cookies
+
+	current = cookies.get(REFRESH_COOKIE_NAME)
+	if current and refresh_token_sid(stored) != refresh_token_sid(current):
+		return cookies
+
+	if stored != current:
+		cookies[REFRESH_COOKIE_NAME] = stored
+		print(f'[INFO] {account_name}: Using rotated refresh token from local state')
+	return cookies
+
+
+def persist_refresh_token(client, provider_config, account_name: str) -> None:
+	"""保存 refresh token 轮换后的新值"""
+	rotated = client.cookies.get(REFRESH_COOKIE_NAME)
+	if not isinstance(rotated, str) or not rotated:
+		return
+
+	state = load_auth_state()
+	key = auth_state_key(provider_config, account_name)
+	entry = state.get(key)
+	if not isinstance(entry, dict):
+		entry = {}
+	if entry.get(REFRESH_COOKIE_NAME) == rotated:
+		return
+
+	entry[REFRESH_COOKIE_NAME] = rotated
+	state[key] = entry
+	save_auth_state(state)
+	print(f'[INFO] {account_name}: Stored rotated refresh token')
+
+
 def refresh_access_token(client, account_name: str, provider_config) -> str | None:
 	"""用会话 Cookie 换取短期 Bearer access token（新版本 NewAPI 鉴权）"""
 	refresh_url = f'{provider_config.domain}{provider_config.auth_refresh_path}'
@@ -365,6 +443,7 @@ def refresh_access_token(client, account_name: str, provider_config) -> str | No
 		if isinstance(expires_at, (int, float)) and expires_at > 0:
 			remaining = max(0, int(expires_at - time.time()))
 			debug_print(f'[INFO] {account_name}: Access token valid for {remaining}s')
+		persist_refresh_token(client, provider_config, account_name)
 		return token
 
 	return None
@@ -548,7 +627,10 @@ def run_check_in_requests(
 			print(f'[WARN] {account_name}: Provider requires proxy but CHECKIN_PROXY_URL is not set')
 
 		with httpx.Client(**client_kwargs) as client:
-			client.cookies.update(all_cookies)
+			cookies = dict(all_cookies)
+			if provider_config.needs_bearer_token():
+				cookies = apply_stored_refresh_token(cookies, provider_config, account_name)
+			client.cookies.update(cookies)
 
 			headers = {
 				'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',

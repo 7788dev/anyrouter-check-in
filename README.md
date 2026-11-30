@@ -243,6 +243,8 @@
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
 
+> 注意：`bearer_refresh` 模式要求 cookies 中同时包含 `session` 与 `new_api_refresh`（HttpOnly）。refresh 成功后服务端会轮换 `new_api_refresh`，新值会自动保存到 `.auth_state.json`，工作流已通过缓存该文件自动接力；若用户重新登录更换了会话，则以 secret 中的新值为准。
+
 **配置示例**（完整）：
 
 ```json

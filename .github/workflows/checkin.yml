@@ -72,6 +72,14 @@ jobs:
           balance-hash-${{ github.ref_name }}-
           balance-hash-
 
+    - name: 恢复签到凭据缓存
+      uses: actions/cache@v5
+      with:
+        path: .auth_state.json
+        key: auth-state-${{ github.ref_name }}-${{ github.run_id }}
+        restore-keys: |
+          auth-state-${{ github.ref_name }}-
+
     - name: 恢复浏览器 Profile 缓存
       uses: actions/cache@v5
       with:

@@ -4,7 +4,12 @@ import time
 import pytest
 
 import checkin
-from checkin import refresh_access_token, run_check_in_requests
+from checkin import (
+	apply_stored_refresh_token,
+	persist_refresh_token,
+	refresh_access_token,
+	run_check_in_requests,
+)
 from utils.config import AccountConfig, ProviderConfig
 
 
@@ -23,10 +28,19 @@ class FakeResponse:
 		return self._payload
 
 
+class FakeCookies:
+	def update(self, cookies):
+		pass
+
+	def get(self, name, default=None):
+		return default
+
+
 class FakeClient:
 	def __init__(self, post_responses):
 		self._post_responses = list(post_responses)
 		self.post_calls = []
+		self.cookies = FakeCookies()
 
 	def post(self, url, headers=None, timeout=None):
 		self.post_calls.append((url, headers))
@@ -85,12 +99,17 @@ def test_refresh_access_token_returns_none_when_token_missing():
 	assert refresh_access_token(client, 'Account 1', make_provider()) is None
 
 
-def test_run_check_in_requests_sends_bearer_token(monkeypatch):
+def test_run_check_in_requests_sends_bearer_token(monkeypatch, tmp_path):
 	recorded = {}
+
+	monkeypatch.setenv('CHECKIN_AUTH_STATE_FILE', str(tmp_path / 'auth_state.json'))
 
 	class FakeCookies:
 		def update(self, cookies):
 			recorded['cookies'] = cookies
+
+		def get(self, name, default=None):
+			return default
 
 	class FakeHttpClient:
 		def __init__(self, **kwargs):
@@ -136,3 +155,37 @@ def test_run_check_in_requests_sends_bearer_token(monkeypatch):
 	assert user_info_before['success'] is True
 	assert user_info_after['success'] is True
 	assert pytest.approx(user_info_after['quota']) == 100.0
+
+
+def test_persist_and_apply_rotated_refresh_token(monkeypatch, tmp_path):
+	monkeypatch.setenv('CHECKIN_AUTH_STATE_FILE', str(tmp_path / 'auth_state.json'))
+	provider = make_provider()
+
+	class FakeCookies:
+		def get(self, name, default=None):
+			return 'sid-1.rotated-hash' if name == 'new_api_refresh' else default
+
+	class FakeClient:
+		cookies = FakeCookies()
+
+	persist_refresh_token(FakeClient(), provider, 'Account 1')
+
+	cookies = apply_stored_refresh_token({'new_api_refresh': 'sid-1.old-hash'}, provider, 'Account 1')
+	assert cookies['new_api_refresh'] == 'sid-1.rotated-hash'
+
+
+def test_apply_stored_refresh_token_ignores_other_session(monkeypatch, tmp_path):
+	monkeypatch.setenv('CHECKIN_AUTH_STATE_FILE', str(tmp_path / 'auth_state.json'))
+	provider = make_provider()
+
+	class FakeCookies:
+		def get(self, name, default=None):
+			return 'sid-1.rotated-hash' if name == 'new_api_refresh' else default
+
+	class FakeClient:
+		cookies = FakeCookies()
+
+	persist_refresh_token(FakeClient(), provider, 'Account 1')
+
+	cookies = apply_stored_refresh_token({'new_api_refresh': 'sid-2.new-login-hash'}, provider, 'Account 1')
+	assert cookies['new_api_refresh'] == 'sid-2.new-login-hash'
