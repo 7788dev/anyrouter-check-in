@@ -339,7 +339,13 @@ def refresh_access_token(client, account_name: str, provider_config) -> str | No
 			continue
 
 		if response.status_code != 200:
-			print(f'[FAILED] {account_name}: Token refresh failed - HTTP {response.status_code}')
+			detail = ''
+			try:
+				result = response.json()
+				detail = extract_response_message(result)
+			except json.JSONDecodeError:
+				detail = response.text[:100]
+			print(f'[FAILED] {account_name}: Token refresh failed - HTTP {response.status_code} {detail}'.rstrip())
 			return None
 
 		try:
