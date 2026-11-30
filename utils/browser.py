@@ -44,8 +44,9 @@ SUBMIT_SELECTORS = (
 	'button[type="submit"]',
 )
 SESSION_COOKIE_NAME = 'session'
+SESSION_COOKIE_NAMES = (SESSION_COOKIE_NAME, 'new_api_refresh')
 USER_SELF_API_SUFFIX = '/api/user/self'
-CONSOLE_PATH = '/console'
+CONSOLE_PATH = '/dashboard'
 DEFAULT_SCREENSHOT_DIR = 'checkin_screenshots'
 DEFAULT_TIMEOUT_MS = 60_000
 _pending_notify_screenshots: list[Path] = []
@@ -369,7 +370,7 @@ async def navigate_login_page(
 
 async def has_session_cookie(page: Page) -> bool:
 	cookies = await page.context.cookies()
-	return any(c.get('name') == SESSION_COOKIE_NAME and c.get('value') for c in cookies)
+	return any(c.get('name') in SESSION_COOKIE_NAMES and c.get('value') for c in cookies)
 
 
 def _extract_user_profile(payload: object) -> dict | None:
@@ -394,9 +395,9 @@ async def _parse_user_self_response(response) -> dict | None:
 
 
 async def is_logged_in(page: Page) -> bool:
-	"""快速判断：是否在 /console，或仍停留在登录页。"""
+	"""快速判断：是否在控制台页面，或仍停留在登录页。"""
 	url = page.url.lower()
-	if CONSOLE_PATH in url:
+	if CONSOLE_PATH in url or '/console' in url:
 		return True
 	if '/login' in url or '/signin' in url or '/sign-in' in url:
 		return False

@@ -81,8 +81,9 @@
 **字段说明**：
 
 - `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
-- `cookies`：兼容旧版的 session cookies 登录方式
-- `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
+- `cookies`：Cookie 字典（新版 AnyRouter 需包含 `new_api_refresh`）或浏览器 DevTools 导出的 cookie 数组
+- `access_token`：个人访问令牌（PAT，`nap_...`），优先级最高；不需要 `new_api_refresh`，签到要求 `wallet:read` 与 `wallet:write` scope
+- `api_user`：旧版 session 模式用于 `New-Api-User` 请求头；新版 Bearer 模式与邮箱密码登录均可省略
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 
@@ -92,13 +93,13 @@
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
+新版 AnyRouter（v1.0.0-rc.52+）已改为 Bearer 刷新鉴权：旧的 `session` Cookie 不再使用，升级后原登录会话会失效，需要重新登录。
 
-通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
+通过 F12 工具，切到 Application 面板，找到 Cookies -> `https://anyrouter.top`，复制 `new_api_refresh`（HttpOnly，Path=`/api/user/auth`，格式为 `<sid>.<secret>`）与 `new_api_has_session`。`new_api_refresh` 会在每次刷新后轮换，脚本会自动把新值保存到 `.auth_state.json`，GitHub Actions 已缓存该文件用于后续运行。
 
 ![获取 cookies](./assets/request-session.png)
 
-通过 F12 工具，切到 Network 面板，可以过滤下，只要 Fetch/XHR，找到带 `New-Api-User`，这个值正常是 5 位数，如果是负数或者个位数，正常是未登录。
+新版 Bearer 模式不再需要 `New-Api-User`；只有旧版 session 模式的自定义 provider 才需要 `api_user`。如仍使用旧版页面，可在 Network 面板过滤 Fetch/XHR，找到带 `New-Api-User` 的请求，该值正常是 5 位数，如果是负数或者个位数，正常是未登录。
 
 ![获取 api_user](./assets/request-api-user.png)
 
@@ -126,10 +127,10 @@
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
+- 请确保每个账号的 cookies（新版 AnyRouter 需包含 `new_api_refresh`）和需要的 API User 都是正确的
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- 报 401 错误：新版 AnyRouter 的 `new_api_refresh` 已失效或被轮换，请重新登录后更新 cookies；旧版 `session` Cookie 已不再可用
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
@@ -141,16 +142,43 @@
 ```json
 [
   {
+    "name": "AnyRouter 主账号",
     "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+      "new_api_refresh": "session_sid.refresh_secret",
+      "session": "legacy_session_if_present",
+      "new_api_has_session": "1"
+    }
   },
   {
+    "name": "AnyRouter 备用",
     "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+      "new_api_refresh": "session_sid_2.refresh_secret_2"
+    }
+  }
+]
+```
+
+有个人访问令牌（PAT）时也可以完全不使用 Cookie：
+
+```json
+[
+  {
+    "name": "AnyRouter PAT",
+    "access_token": "nap_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  }
+]
+```
+
+`cookies` 也支持直接粘贴浏览器 DevTools 导出的数组：
+
+```json
+[
+  {
+    "name": "主账号",
+    "cookies": [
+      {"name": "new_api_refresh", "value": "session_sid.refresh_secret", "domain": "anyrouter.top", "path": "/api/user/auth"},
+      {"name": "new_api_has_session", "value": "1", "domain": "anyrouter.top", "path": "/"}
+    ]
   }
 ]
 ```
@@ -165,9 +193,8 @@
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
     "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+      "new_api_refresh": "session_sid.refresh_secret"
+    }
   },
   {
     "name": "AgentRouter 备用",
@@ -243,7 +270,7 @@
   - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
 
-> 注意：`bearer_refresh` 模式要求 cookies 中同时包含 `session` 与 `new_api_refresh`（HttpOnly）。refresh 成功后服务端会轮换 `new_api_refresh`，新值会自动保存到 `.auth_state.json`，工作流已通过缓存该文件自动接力；若用户重新登录更换了会话，则以 secret 中的新值为准。
+> 注意：`bearer_refresh` 模式要求 cookies 中包含 `new_api_refresh`（HttpOnly，Path=`/api/user/auth`）；若浏览器仍保留 `session` / `new_api_has_session`，一并带上即可。refresh 成功后服务端会轮换 `new_api_refresh`，新值会自动保存到 `.auth_state.json`，工作流已通过缓存该文件自动接力；若用户重新登录更换了会话，则以 secret 中的新值为准。
 
 **配置示例**（完整）：
 

@@ -77,9 +77,16 @@ def generate_balance_hash(balances):
 
 
 def parse_cookies(cookies_data):
-	"""解析 cookies 数据"""
+	"""解析 cookies 数据（支持 dict、Chrome/DevTools 导出的 cookie 数组、以及 Cookie 字符串）"""
 	if isinstance(cookies_data, dict):
 		return cookies_data
+
+	if isinstance(cookies_data, list):
+		return {
+			item['name']: item['value']
+			for item in cookies_data
+			if isinstance(item, dict) and item.get('name') and item.get('value') is not None
+		}
 
 	if isinstance(cookies_data, str):
 		cookies_dict = {}
@@ -205,7 +212,7 @@ async def login_with_credentials(
 		else:
 			print(f'[INFO] {account_name}: Browser profile already logged in')
 
-		console_url = f'{provider_config.domain}/console'
+		console_url = f'{provider_config.domain}/dashboard'
 		user_profile = await verify_browser_login(page, console_url, timeout_ms)
 		if not user_profile:
 			cookies = await context.cookies()
@@ -255,7 +262,13 @@ def get_user_info(client, headers, user_info_url: str):
 					'used_quota': used_quota,
 					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
 				}
-		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
+		detail = ''
+		try:
+			detail = format_response_error(response.json())
+		except (json.JSONDecodeError, ValueError):
+			pass
+		suffix = f' - {detail}' if detail else ''
+		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}{suffix}'}
 	except Exception as e:
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
 
@@ -317,6 +330,16 @@ def extract_response_message(result) -> str:
 	return ''
 
 
+def format_response_error(result) -> str:
+	"""把新版接口的 code + message 组合成便于日志排查的错误文本"""
+	message = extract_response_message(result)
+	code = result.get('code') if isinstance(result, dict) else None
+	if isinstance(code, str) and code.strip():
+		code = code.strip()
+		return f'{code}: {message}' if message else code
+	return message
+
+
 def get_auth_state_path() -> str:
 	"""获取鉴权状态文件路径"""
 	return os.getenv(AUTH_STATE_FILE_ENV, '').strip() or DEFAULT_AUTH_STATE_FILE
@@ -372,9 +395,22 @@ def apply_stored_refresh_token(cookies: dict, provider_config, account_name: str
 	return cookies
 
 
+def get_cookie_value(cookies, name: str) -> str | None:
+	"""读取 cookie 值，兼容同名但 path 不同的 Cookie（httpx 会抛出 CookieConflict）"""
+	try:
+		value = cookies.get(name)
+		return value if isinstance(value, str) and value else None
+	except Exception:
+		matches = [cookie for cookie in getattr(cookies, 'jar', []) if cookie.name == name]
+		if not matches:
+			return None
+		matches.sort(key=lambda cookie: len(cookie.path or ''), reverse=True)
+		return matches[0].value or None
+
+
 def persist_refresh_token(client, provider_config, account_name: str) -> None:
 	"""保存 refresh token 轮换后的新值"""
-	rotated = client.cookies.get(REFRESH_COOKIE_NAME)
+	rotated = get_cookie_value(client.cookies, REFRESH_COOKIE_NAME)
 	if not isinstance(rotated, str) or not rotated:
 		return
 
@@ -420,7 +456,7 @@ def refresh_access_token(client, account_name: str, provider_config) -> str | No
 			detail = ''
 			try:
 				result = response.json()
-				detail = extract_response_message(result)
+				detail = format_response_error(result)
 			except json.JSONDecodeError:
 				detail = response.text[:100]
 			print(f'[FAILED] {account_name}: Token refresh failed - HTTP {response.status_code} {detail}'.rstrip())
@@ -560,12 +596,17 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
 
-	# 邮箱密码优先
+	# 账号级个人访问令牌优先，直接使用 Bearer，不需要刷新 Cookie
 	all_cookies = None
 	resolved_api_user: str | None = None
 	auth_method = None
-	if account.has_login_credentials():
-		print(f'[INFO] {account_name}: Attempting email/password login (priority)...')
+	access_token_override = account.access_token.strip() if account.has_access_token() else None
+	if access_token_override:
+		print(f'[INFO] {account_name}: Using personal access token (PAT)')
+		all_cookies = await prepare_cookies(account_name, provider_config, parse_cookies(account.cookies))
+		auth_method = 'access token'
+	elif account.has_login_credentials():
+		print(f'[INFO] {account_name}: Attempting email/password login...')
 		assert account.email is not None and account.password is not None
 		login_result = await login_with_credentials(
 			account_name,
@@ -589,7 +630,7 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
 		auth_method = 'session cookies'
 
-	if not all_cookies:
+	if all_cookies is None:
 		return False, None, None
 
 	print(f'[AUTH] {account_name}: Using auth method -> {auth_method}')
@@ -600,6 +641,7 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		account_name,
 		provider_config,
 		api_user_override=resolved_api_user,
+		access_token_override=access_token_override,
 		use_proxy=provider_config.use_proxy,
 	)
 
@@ -611,6 +653,7 @@ def run_check_in_requests(
 	provider_config,
 	*,
 	api_user_override: str | None = None,
+	access_token_override: str | None = None,
 	use_proxy: bool = False,
 ) -> tuple[bool, dict | None, dict | None]:
 	"""执行 HTTP 签到请求（同步，避免在 async 上下文中使用阻塞 httpx）。"""
@@ -628,8 +671,14 @@ def run_check_in_requests(
 
 		with httpx.Client(**client_kwargs) as client:
 			cookies = dict(all_cookies)
-			if provider_config.needs_bearer_token():
+			if provider_config.needs_bearer_token() and not access_token_override:
 				cookies = apply_stored_refresh_token(cookies, provider_config, account_name)
+				if not cookies.get(REFRESH_COOKIE_NAME):
+					print(
+						f'[WARN] {account_name}: Missing {REFRESH_COOKIE_NAME} cookie; the legacy session cookie '
+						'is no longer accepted by AnyRouter v1.0.0-rc.52+. Re-login in the browser and export '
+						f'{REFRESH_COOKIE_NAME} (HttpOnly, Path=/api/user/auth).'
+					)
 			client.cookies.update(cookies)
 
 			headers = {
@@ -645,7 +694,9 @@ def run_check_in_requests(
 				'Sec-Fetch-Site': 'same-origin',
 			}
 
-			if provider_config.needs_bearer_token():
+			if access_token_override:
+				headers['Authorization'] = f'Bearer {access_token_override}'
+			elif provider_config.needs_bearer_token():
 				access_token = refresh_access_token(client, account_name, provider_config)
 				if not access_token:
 					return False, None, None

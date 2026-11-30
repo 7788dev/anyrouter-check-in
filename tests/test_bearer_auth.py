@@ -1,11 +1,14 @@
 import json
 import time
 
+import httpx
 import pytest
 
 import checkin
 from checkin import (
 	apply_stored_refresh_token,
+	format_response_error,
+	get_cookie_value,
 	persist_refresh_token,
 	refresh_access_token,
 	run_check_in_requests,
@@ -55,6 +58,21 @@ def make_provider():
 		auth_mode='bearer_refresh',
 		auth_refresh_path='/api/user/auth/refresh',
 	)
+
+
+def test_format_response_error_includes_new_api_code():
+	assert (
+		format_response_error({'code': 'AUTH_SESSION_REVOKED', 'message': 'Unauthorized'})
+		== 'AUTH_SESSION_REVOKED: Unauthorized'
+	)
+
+
+def test_get_cookie_value_prefers_most_specific_path():
+	cookies = httpx.Cookies()
+	cookies.set('new_api_refresh', 'old-token', domain='anyrouter.top', path='/')
+	cookies.set('new_api_refresh', 'rotated-token', domain='anyrouter.top', path='/api/user/auth')
+
+	assert get_cookie_value(cookies, 'new_api_refresh') == 'rotated-token'
 
 
 def test_refresh_access_token_returns_token_from_refresh_response():
@@ -155,6 +173,56 @@ def test_run_check_in_requests_sends_bearer_token(monkeypatch, tmp_path):
 	assert user_info_before['success'] is True
 	assert user_info_after['success'] is True
 	assert pytest.approx(user_info_after['quota']) == 100.0
+
+
+def test_run_check_in_requests_uses_pat_without_refresh(monkeypatch):
+	recorded = {'posts': [], 'headers': []}
+
+	class FakeCookies:
+		def update(self, cookies):
+			recorded['cookies'] = cookies
+
+		def get(self, name, default=None):
+			return default
+
+	class FakeHttpClient:
+		def __init__(self, **kwargs):
+			self.cookies = FakeCookies()
+
+		def __enter__(self):
+			return self
+
+		def __exit__(self, *args):
+			return False
+
+		def post(self, url, headers=None, timeout=None):
+			recorded['posts'].append(url)
+			return FakeResponse(
+				200,
+				{'success': True, 'data': {'checkin_date': '2026-11-30', 'quota_awarded': 25000000}},
+			)
+
+		def get(self, url, headers=None, timeout=None):
+			recorded['headers'].append(headers)
+			if 'month=' in url:
+				return FakeResponse(404, {'success': False})
+			return FakeResponse(200, {'success': True, 'data': {'quota': 50000000, 'used_quota': 0}})
+
+	monkeypatch.setattr(checkin.httpx, 'Client', lambda **kwargs: FakeHttpClient())
+	monkeypatch.setattr(checkin, 'get_proxy_server', lambda use_proxy=False: None)
+
+	account = AccountConfig(cookies=None, access_token='nap_test')
+	success, _, _ = run_check_in_requests(
+		{},
+		account,
+		'Account 1',
+		make_provider(),
+		access_token_override=account.access_token,
+	)
+
+	assert success is True
+	assert all('auth/refresh' not in url for url in recorded['posts'])
+	assert all(headers['Authorization'] == 'Bearer nap_test' for headers in recorded['headers'])
 
 
 def test_persist_and_apply_rotated_refresh_token(monkeypatch, tmp_path):

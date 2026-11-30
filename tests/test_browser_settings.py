@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from utils.browser import launch_login_context, load_browser_login_settings
+from utils.browser import has_session_cookie, is_logged_in, launch_login_context, load_browser_login_settings
 
 
 def test_browser_login_settings_records_profile_persistence(monkeypatch, tmp_path):
@@ -13,6 +13,23 @@ def test_browser_login_settings_records_profile_persistence(monkeypatch, tmp_pat
 
 	assert settings.persist_profile is False
 	assert settings.profile_dir == tmp_path / 'agentrouter' / 'Account 1'
+
+
+@pytest.mark.asyncio
+async def test_has_session_cookie_accepts_new_refresh_cookie():
+	class FakeContext:
+		async def cookies(self):
+			return [{'name': 'new_api_refresh', 'value': 'sid.secret'}]
+
+	page = SimpleNamespace(context=FakeContext())
+
+	assert await has_session_cookie(page) is True
+
+
+@pytest.mark.asyncio
+async def test_is_logged_in_recognizes_dashboard_and_sign_in_routes():
+	assert await is_logged_in(SimpleNamespace(url='https://anyrouter.top/dashboard')) is True
+	assert await is_logged_in(SimpleNamespace(url='https://anyrouter.top/sign-in')) is False
 
 
 @pytest.mark.asyncio
