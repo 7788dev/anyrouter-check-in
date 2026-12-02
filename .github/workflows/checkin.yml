@@ -1,7 +1,8 @@
 name: AnyRouter 自动签到
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    # 北京时间 08:17-16:17 每 2 小时一次；签到窗口为 08:00-23:00，避开整点以降低调度延迟/丢弃
+    - cron: '17 0,2,4,6,8 * * *'
   workflow_dispatch:
     inputs:
       debug:
